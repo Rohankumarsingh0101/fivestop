@@ -1,0 +1,51 @@
+{
+  "compilerOptions": {
+    /* ── Language & Environment ── */
+    "target": "ES2020",
+    "module": "CommonJS",
+    "lib": ["ES2020"],
+
+    /* ── Module Resolution ── */
+    "moduleResolution": "node",
+    "baseUrl": ".",
+    "paths": {
+      "@config/*": ["src/config/*"],
+      "@models/*": ["src/models/*"],
+      "@validators/*": ["src/validators/*"],
+      "@controllers/*": ["src/controllers/*"],
+      "@services/*": ["src/services/*"],
+      "@middleware/*": ["src/middleware/*"],
+      "@utils/*": ["src/utils/*"],
+      "@types/*": ["src/types/*"]
+    },
+
+    /* ── Output ── */
+    "outDir": "./dist",
+    "rootDir": "./src",
+
+    /* ── Strictness ── */
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+
+    /* ── Interop ── */
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+
+    /* ── Source Maps ── */
+    "sourceMap": true,
+    "declaration": true,
+    "declarationMap": true,
+
+    /* ── Misc ── */
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist"]
+}
