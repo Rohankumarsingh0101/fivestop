@@ -8,14 +8,17 @@
 
 import { Router } from 'express';
 import authRouter from './auth.routes';
+import projectRouter from './project.routes';
 
 const rootRouter = Router();
 
 // Mount auth routes at /api/auth
 rootRouter.use('/auth', authRouter);
 
+// Mount project routes at /api/projects
+rootRouter.use('/projects', projectRouter);
+
 // Future modules:
 // rootRouter.use('/users', usersRouter);
-// rootRouter.use('/posts', postsRouter);
 
 export default rootRouter;

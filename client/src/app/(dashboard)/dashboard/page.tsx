@@ -2,241 +2,756 @@
 
 /**
  * @file src/app/(dashboard)/dashboard/page.tsx
- * @description Main dashboard page — rendered inside the protected DashboardLayout.
+ * @description Main dashboard page — projects CRUD + overview stats.
  *
- * Displays:
- *  - Personalized welcome header with user name + role badge
- *  - Quick-stats row (all zero / coming soon — ready for Module 8 data)
- *  - Activity feed placeholder card
- *  - Quick-action cards
- *
- * All data comes from the Zustand auth store (user object).
- * Real metric data will be wired in later feature modules.
+ * Layout:
+ *  1. Welcome header (name, plan badge)
+ *  2. Quick-stats bar (project counts by status)
+ *  3. Projects section:
+ *       - Filter tabs (All / Active / Archived / Completed)
+ *       - "New Project" button → opens CreateProjectModal
+ *       - Glassmorphic project card grid
+ *       - Empty state (no projects, or no results for the current filter)
+ *  4. CreateProjectModal (RHF + Zod client-side validation)
+ *  5. DeleteConfirmModal
  */
 
+import { useState, useEffect, useCallback, Fragment } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+
 import { useAuthStore } from '@/store/auth.store';
+import { isAxiosError } from '@/lib/axios';
+import type { ApiErrorResponse } from '@/types/auth.types';
+import type { Project, ProjectStatus } from '@/types/project.types';
+import {
+  getAllProjects,
+  createProject,
+  updateProject,
+  deleteProject,
+} from '@/services/project.service';
+
+// ─── Client-side Zod schemas ───────────────────────────────────────────────────
+
+const createProjectSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(3, 'Title must be at least 3 characters.')
+    .max(100, 'Title cannot exceed 100 characters.'),
+  description: z
+    .string()
+    .trim()
+    .max(500, 'Description cannot exceed 500 characters.')
+    .default(''),
+  status: z
+    .enum(['active', 'archived', 'completed'])
+    .default('active'),
+});
+type CreateProjectForm = z.output<typeof createProjectSchema>;
+
+const editProjectSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(3, 'Title must be at least 3 characters.')
+    .max(100, 'Title cannot exceed 100 characters.'),
+  description: z
+    .string()
+    .trim()
+    .max(500, 'Description cannot exceed 500 characters.')
+    .default(''),
+  status: z
+    .enum(['active', 'archived', 'completed'])
+    .default('active'),
+});
+type EditProjectForm = z.output<typeof editProjectSchema>;
+
+// ─── Status badge config ───────────────────────────────────────────────────────
+
+const STATUS_STYLES: Record<ProjectStatus, { label: string; color: string; bg: string }> = {
+  active:    { label: 'Active',    color: '#10b981', bg: 'rgba(16,185,129,0.12)'  },
+  archived:  { label: 'Archived',  color: '#6b7280', bg: 'rgba(107,114,128,0.12)' },
+  completed: { label: 'Completed', color: '#6366f1', bg: 'rgba(99,102,241,0.12)'  },
+};
+
+// ─── Sub-components ────────────────────────────────────────────────────────────
+
+function StatusBadge({ status }: { status: ProjectStatus }) {
+  const s = STATUS_STYLES[status];
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider"
+      style={{ background: s.bg, color: s.color }}
+    >
+      <span className="h-1.5 w-1.5 rounded-full" style={{ background: s.color }} aria-hidden="true" />
+      {s.label}
+    </span>
+  );
+}
 
 // ─── Stat Card ─────────────────────────────────────────────────────────────────
 
-interface StatCardProps {
-  label: string;
-  value: string;
-  change?: string;
-  positive?: boolean;
-  icon: React.ReactNode;
-  accent: string; // gradient CSS string
-}
-
-function StatCard({ label, value, change, positive, icon, accent }: StatCardProps) {
+function MiniStat({ label, value, color }: { label: string; value: number; color: string }) {
   return (
     <div
-      className="group relative overflow-hidden rounded-2xl p-5 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-lg"
-      style={{
-        background: 'rgba(255,255,255,0.03)',
-        border: '1px solid rgba(255,255,255,0.07)',
-      }}
+      className="flex flex-1 flex-col items-center gap-1 rounded-xl px-4 py-3"
+      style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)' }}
     >
-      {/* Glow on hover */}
-      <div
-        className="absolute inset-0 opacity-0 transition-opacity duration-300 group-hover:opacity-100 rounded-2xl"
-        style={{ background: `radial-gradient(circle at 50% 0%, ${accent}15 0%, transparent 70%)` }}
-        aria-hidden="true"
-      />
-
-      <div className="relative flex items-start justify-between gap-3">
-        <div>
-          <p className="text-xs font-medium text-white/30 uppercase tracking-wider">{label}</p>
-          <p className="mt-2 text-2xl font-bold text-white">{value}</p>
-          {change && (
-            <p className={`mt-1 flex items-center gap-1 text-xs font-medium ${positive ? 'text-emerald-400' : 'text-red-400'}`}>
-              <svg className="h-3 w-3" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-                {positive
-                  ? <path d="M6 2l4 5H2l4-5z" />
-                  : <path d="M6 10L2 5h8l-4 5z" />}
-              </svg>
-              {change}
-            </p>
-          )}
-        </div>
-        <div
-          className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl"
-          style={{ background: `${accent}20`, color: accent }}
-          aria-hidden="true"
-        >
-          {icon}
-        </div>
-      </div>
+      <span className="text-xl font-bold" style={{ color }}>{value}</span>
+      <span className="text-xs text-white/30">{label}</span>
     </div>
   );
 }
 
-// ─── Quick Action Card ─────────────────────────────────────────────────────────
+// ─── Project Card ──────────────────────────────────────────────────────────────
 
-interface ActionCardProps {
-  title: string;
-  description: string;
-  cta: string;
-  accent: string;
-  icon: React.ReactNode;
+interface ProjectCardProps {
+  project: Project;
+  onEdit: (p: Project) => void;
+  onDelete: (p: Project) => void;
 }
 
-function ActionCard({ title, description, cta, accent, icon }: ActionCardProps) {
+function ProjectCard({ project, onEdit, onDelete }: ProjectCardProps) {
+  const createdDate = new Date(project.createdAt).toLocaleDateString('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric',
+  });
+
   return (
-    <div
-      className="group relative flex flex-col overflow-hidden rounded-2xl p-5 transition-all duration-300 hover:-translate-y-0.5"
+    <article
+      className="group relative flex flex-col overflow-hidden rounded-2xl p-5 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-lg"
       style={{
-        background: 'rgba(255,255,255,0.025)',
+        background: 'rgba(255,255,255,0.03)',
         border: '1px solid rgba(255,255,255,0.07)',
+        boxShadow: '0 4px 24px rgba(0,0,0,0.2)',
       }}
     >
+      {/* Hover glow */}
       <div
-        className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl"
-        style={{ background: `${accent}15`, color: accent }}
+        className="pointer-events-none absolute inset-0 rounded-2xl opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+        style={{ background: 'radial-gradient(circle at 50% 0%, rgba(99,102,241,0.06) 0%, transparent 70%)' }}
+        aria-hidden="true"
+      />
+
+      {/* Card header */}
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <h3 className="line-clamp-2 flex-1 text-sm font-semibold leading-snug text-white/85">
+          {project.title}
+        </h3>
+        <StatusBadge status={project.status} />
+      </div>
+
+      {/* Description */}
+      {project.description ? (
+        <p className="mb-4 flex-1 line-clamp-3 text-xs leading-relaxed text-white/40">
+          {project.description}
+        </p>
+      ) : (
+        <p className="mb-4 flex-1 text-xs italic text-white/20">No description</p>
+      )}
+
+      {/* Footer */}
+      <div className="flex items-center justify-between">
+        <time className="text-[11px] text-white/25" dateTime={project.createdAt}>
+          {createdDate}
+        </time>
+        <div className="flex items-center gap-1">
+          {/* Edit */}
+          <button
+            type="button"
+            onClick={() => onEdit(project)}
+            aria-label={`Edit project: ${project.title}`}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-white/30 transition-all hover:bg-indigo-500/10 hover:text-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          >
+            <svg className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z" />
+            </svg>
+          </button>
+          {/* Delete */}
+          <button
+            type="button"
+            onClick={() => onDelete(project)}
+            aria-label={`Delete project: ${project.title}`}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-white/30 transition-all hover:bg-red-500/10 hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+          >
+            <svg className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+// ─── Empty State ───────────────────────────────────────────────────────────────
+
+function EmptyState({ filtered, onNew }: { filtered: boolean; onNew: () => void }) {
+  return (
+    <div className="col-span-full flex flex-col items-center justify-center py-20 text-center">
+      <div
+        className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl"
+        style={{ background: 'rgba(99,102,241,0.1)', border: '1px solid rgba(99,102,241,0.2)' }}
         aria-hidden="true"
       >
-        {icon}
+        <svg className="h-7 w-7 text-indigo-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="3" />
+          <path d="M12 8v8M8 12h8" />
+        </svg>
       </div>
-      <h3 className="text-sm font-semibold text-white/80">{title}</h3>
-      <p className="mt-1 flex-1 text-xs leading-relaxed text-white/35">{description}</p>
+      <h3 className="mb-1 text-base font-semibold text-white/70">
+        {filtered ? 'No projects in this category' : 'No projects yet'}
+      </h3>
+      <p className="mb-6 max-w-xs text-sm text-white/30">
+        {filtered
+          ? 'Try a different filter, or create a new project.'
+          : 'Create your first project to get started with Anti-Gravity.'}
+      </p>
       <button
         type="button"
-        disabled
-        className="mt-4 flex items-center gap-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed"
-        style={{ color: accent }}
+        id="empty-state-new-btn"
+        onClick={onNew}
+        className="flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-white transition-all hover:opacity-90 active:scale-95"
+        style={{ background: 'linear-gradient(135deg, #6366f1, #a855f7)' }}
       >
-        {cta}
-        <svg className="h-3 w-3" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-          <path fillRule="evenodd" d="M1.5 6a.5.5 0 01.5-.5h6.293L6.146 3.354a.5.5 0 11.708-.708l3 3a.5.5 0 010 .708l-3 3a.5.5 0 01-.708-.708L8.293 6.5H2a.5.5 0 01-.5-.5z" />
+        <svg className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" />
         </svg>
-        <span className="ml-1 rounded-md border border-white/10 px-1.5 py-0.5 text-[10px] text-white/20">Coming soon</span>
+        Create your first project
       </button>
     </div>
   );
 }
 
-// ─── Activity Row ──────────────────────────────────────────────────────────────
+// ─── Modal wrapper ─────────────────────────────────────────────────────────────
 
-function ActivityRow({ time, label, sub }: { time: string; label: string; sub: string }) {
+function Modal({
+  open,
+  onClose,
+  title,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: React.ReactNode;
+}) {
+  // Close on Escape key
+  useEffect(() => {
+    if (!open) return;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
   return (
-    <div className="flex items-center gap-4 py-3">
-      <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-white/[0.04]" aria-hidden="true">
-        <div className="h-2 w-2 rounded-full bg-indigo-500" />
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+    >
+      {/* Backdrop */}
+      <div
+        className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+
+      {/* Panel */}
+      <div
+        className="relative w-full max-w-lg overflow-hidden rounded-3xl p-6"
+        style={{
+          background: 'rgba(12, 12, 32, 0.98)',
+          border: '1px solid rgba(255,255,255,0.1)',
+          boxShadow: '0 40px 80px rgba(0,0,0,0.6)',
+        }}
+      >
+        <div className="mb-5 flex items-center justify-between">
+          <h2 id="modal-title" className="text-base font-semibold text-white/85">
+            {title}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close dialog"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-white/30 transition-all hover:bg-white/[0.06] hover:text-white/60"
+          >
+            <svg className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" />
+            </svg>
+          </button>
+        </div>
+        {children}
       </div>
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium text-white/70">{label}</p>
-        <p className="text-xs text-white/30">{sub}</p>
-      </div>
-      <time className="flex-shrink-0 text-xs text-white/25">{time}</time>
     </div>
   );
 }
+
+// ─── Shared form field ─────────────────────────────────────────────────────────
+
+function FormField({
+  id, label, error, children,
+}: { id: string; label: string; error?: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-xs font-medium text-white/50">
+        {label}
+      </label>
+      {children}
+      {error && (
+        <p className="mt-1.5 text-xs text-red-400" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const inputStyle: React.CSSProperties = {
+  background: 'rgba(255,255,255,0.04)',
+  border: '1px solid rgba(255,255,255,0.1)',
+  borderRadius: '10px',
+  color: 'rgba(255,255,255,0.8)',
+  padding: '0.625rem 0.875rem',
+  width: '100%',
+  fontSize: '0.875rem',
+  outline: 'none',
+  transition: 'border-color 200ms',
+};
+
+// ─── Create Project Modal ──────────────────────────────────────────────────────
+
+function CreateProjectModal({
+  open,
+  onClose,
+  onCreated,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onCreated: (p: Project) => void;
+}) {
+  const [serverError, setServerError] = useState('');
+
+  const {
+    register,
+    handleSubmit,
+    reset,
+    setError,
+    formState: { errors, isSubmitting },
+  } = useForm<z.input<typeof createProjectSchema>, unknown, CreateProjectForm>({
+    resolver: zodResolver(createProjectSchema),
+    defaultValues: { title: '', description: '', status: 'active' },
+  });
+
+  const handleClose = useCallback(() => {
+    reset();
+    setServerError('');
+    onClose();
+  }, [reset, onClose]);
+
+  const onSubmit = async (values: CreateProjectForm) => {
+    setServerError('');
+    try {
+      const res = await createProject(values);
+      onCreated(res.data.project);
+      handleClose();
+    } catch (err) {
+      if (isAxiosError(err) && err.response) {
+        const { status, data } = err.response as { status: number; data: ApiErrorResponse };
+        if (status === 422 && data.errors) {
+          (Object.entries(data.errors) as Array<[string, string[] | undefined]>).forEach(
+            ([field, msgs]) => {
+              if (msgs && field !== '_form') {
+                setError(field as keyof CreateProjectForm, { type: 'server', message: msgs[0] });
+              }
+            }
+          );
+          setServerError(data.errors['_form']?.[0] ?? data.message);
+        } else {
+          setServerError(data.message ?? 'Failed to create project. Please try again.');
+        }
+      } else {
+        setServerError('Unable to connect to the server.');
+      }
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={handleClose} title="Create a new project">
+      <form onSubmit={handleSubmit(onSubmit)} noValidate className="flex flex-col gap-4">
+        {serverError && (
+          <div className="rounded-xl bg-red-500/10 px-4 py-3 text-sm text-red-400" role="alert">
+            {serverError}
+          </div>
+        )}
+
+        <FormField id="cp-title" label="Project title *" error={errors.title?.message}>
+          <input
+            {...register('title')}
+            id="cp-title"
+            type="text"
+            placeholder="e.g. Anti-Gravity Prototype"
+            autoFocus
+            aria-invalid={!!errors.title}
+            style={inputStyle}
+          />
+        </FormField>
+
+        <FormField id="cp-description" label="Description (optional)" error={errors.description?.message}>
+          <textarea
+            {...register('description')}
+            id="cp-description"
+            rows={3}
+            placeholder="What is this project about?"
+            aria-invalid={!!errors.description}
+            style={{ ...inputStyle, resize: 'vertical' }}
+          />
+        </FormField>
+
+        <FormField id="cp-status" label="Status" error={errors.status?.message}>
+          <select
+            {...register('status')}
+            id="cp-status"
+            style={{ ...inputStyle, cursor: 'pointer' }}
+          >
+            <option value="active">Active</option>
+            <option value="archived">Archived</option>
+            <option value="completed">Completed</option>
+          </select>
+        </FormField>
+
+        <div className="mt-2 flex gap-3">
+          <button
+            type="button"
+            onClick={handleClose}
+            className="flex-1 rounded-xl py-2.5 text-sm font-medium text-white/40 transition-all hover:bg-white/[0.04] hover:text-white/60"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            id="create-project-submit"
+            disabled={isSubmitting}
+            aria-busy={isSubmitting}
+            className="flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition-all hover:opacity-90 active:scale-95 disabled:opacity-60"
+            style={{ background: 'linear-gradient(135deg, #6366f1, #a855f7)' }}
+          >
+            {isSubmitting ? (
+              <>
+                <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                </svg>
+                Creating…
+              </>
+            ) : (
+              'Create project'
+            )}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ─── Edit Project Modal ────────────────────────────────────────────────────────
+
+function EditProjectModal({
+  open,
+  project,
+  onClose,
+  onUpdated,
+}: {
+  open: boolean;
+  project: Project | null;
+  onClose: () => void;
+  onUpdated: (p: Project) => void;
+}) {
+  const [serverError, setServerError] = useState('');
+
+  const {
+    register,
+    handleSubmit,
+    reset,
+    setError,
+    formState: { errors, isSubmitting },
+  } = useForm<z.input<typeof editProjectSchema>, unknown, EditProjectForm>({
+    resolver: zodResolver(editProjectSchema),
+  });
+
+  // Reset form with project data whenever the modal opens with a new project
+  useEffect(() => {
+    if (project) {
+      reset({
+        title: project.title,
+        description: project.description ?? '',
+        status: project.status,
+      });
+      setServerError('');
+    }
+  }, [project, reset]);
+
+  const handleClose = useCallback(() => {
+    setServerError('');
+    onClose();
+  }, [onClose]);
+
+  const onSubmit = async (values: EditProjectForm) => {
+    if (!project) return;
+    setServerError('');
+    try {
+      const res = await updateProject(project._id, values);
+      onUpdated(res.data.project);
+      handleClose();
+    } catch (err) {
+      if (isAxiosError(err) && err.response) {
+        const { status, data } = err.response as { status: number; data: ApiErrorResponse };
+        if (status === 422 && data.errors) {
+          (Object.entries(data.errors) as Array<[string, string[] | undefined]>).forEach(
+            ([field, msgs]) => {
+              if (msgs && field !== '_form') {
+                setError(field as keyof EditProjectForm, { type: 'server', message: msgs[0] });
+              }
+            }
+          );
+          setServerError(data.errors['_form']?.[0] ?? data.message);
+        } else {
+          setServerError(data.message ?? 'Failed to update project. Please try again.');
+        }
+      } else {
+        setServerError('Unable to connect to the server.');
+      }
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={handleClose} title="Edit project">
+      <form onSubmit={handleSubmit(onSubmit)} noValidate className="flex flex-col gap-4">
+        {serverError && (
+          <div className="rounded-xl bg-red-500/10 px-4 py-3 text-sm text-red-400" role="alert">
+            {serverError}
+          </div>
+        )}
+
+        <FormField id="ep-title" label="Project title *" error={errors.title?.message}>
+          <input
+            {...register('title')}
+            id="ep-title"
+            type="text"
+            aria-invalid={!!errors.title}
+            style={inputStyle}
+          />
+        </FormField>
+
+        <FormField id="ep-description" label="Description (optional)" error={errors.description?.message}>
+          <textarea
+            {...register('description')}
+            id="ep-description"
+            rows={3}
+            style={{ ...inputStyle, resize: 'vertical' }}
+          />
+        </FormField>
+
+        <FormField id="ep-status" label="Status" error={errors.status?.message}>
+          <select {...register('status')} id="ep-status" style={{ ...inputStyle, cursor: 'pointer' }}>
+            <option value="active">Active</option>
+            <option value="archived">Archived</option>
+            <option value="completed">Completed</option>
+          </select>
+        </FormField>
+
+        <div className="mt-2 flex gap-3">
+          <button type="button" onClick={handleClose}
+            className="flex-1 rounded-xl py-2.5 text-sm font-medium text-white/40 transition-all hover:bg-white/[0.04] hover:text-white/60">
+            Cancel
+          </button>
+          <button
+            type="submit"
+            id="edit-project-submit"
+            disabled={isSubmitting}
+            aria-busy={isSubmitting}
+            className="flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition-all hover:opacity-90 active:scale-95 disabled:opacity-60"
+            style={{ background: 'linear-gradient(135deg, #6366f1, #a855f7)' }}
+          >
+            {isSubmitting ? (
+              <>
+                <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                </svg>
+                Saving…
+              </>
+            ) : (
+              'Save changes'
+            )}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ─── Delete Confirm Modal ──────────────────────────────────────────────────────
+
+function DeleteConfirmModal({
+  open,
+  project,
+  onClose,
+  onDeleted,
+}: {
+  open: boolean;
+  project: Project | null;
+  onClose: () => void;
+  onDeleted: (id: string) => void;
+}) {
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (open) setError('');
+  }, [open]);
+
+  const handleDelete = async () => {
+    if (!project) return;
+    setIsDeleting(true);
+    try {
+      await deleteProject(project._id);
+      onDeleted(project._id);
+      onClose();
+    } catch {
+      setError('Failed to delete project. Please try again.');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Delete project">
+      <div className="flex flex-col gap-4">
+        {error && (
+          <div className="rounded-xl bg-red-500/10 px-4 py-3 text-sm text-red-400" role="alert">
+            {error}
+          </div>
+        )}
+        <p className="text-sm text-white/50">
+          Are you sure you want to delete{' '}
+          <span className="font-semibold text-white/80">&ldquo;{project?.title}&rdquo;</span>?
+          This action cannot be undone.
+        </p>
+        <div className="flex gap-3">
+          <button type="button" onClick={onClose}
+            className="flex-1 rounded-xl py-2.5 text-sm font-medium text-white/40 transition-all hover:bg-white/[0.04] hover:text-white/60">
+            Cancel
+          </button>
+          <button
+            type="button"
+            id="delete-project-confirm"
+            onClick={handleDelete}
+            disabled={isDeleting}
+            className="flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition-all hover:opacity-90 active:scale-95 disabled:opacity-60"
+            style={{ background: 'linear-gradient(135deg, #ef4444, #dc2626)' }}
+          >
+            {isDeleting ? (
+              <>
+                <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                </svg>
+                Deleting…
+              </>
+            ) : (
+              'Delete permanently'
+            )}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ─── Filter Tab ────────────────────────────────────────────────────────────────
+
+type FilterTab = 'all' | ProjectStatus;
+
+const FILTER_TABS: { key: FilterTab; label: string }[] = [
+  { key: 'all',       label: 'All'       },
+  { key: 'active',    label: 'Active'    },
+  { key: 'completed', label: 'Completed' },
+  { key: 'archived',  label: 'Archived'  },
+];
 
 // ─── Page ──────────────────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
   const user = useAuthStore((s) => s.user);
 
-  // Greeting based on time of day
+  // Projects state
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
+  const [filter, setFilter] = useState<FilterTab>('all');
+
+  // Modal state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editProject, setEditProject] = useState<Project | null>(null);
+  const [deleteProject_, setDeleteProject] = useState<Project | null>(null);
+
+  // ── Fetch projects on mount ──────────────────────────────────────────────────
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setFetchError('');
+
+    getAllProjects()
+      .then((res) => {
+        if (!cancelled) setProjects(res.data.projects);
+      })
+      .catch(() => {
+        if (!cancelled) setFetchError('Failed to load projects. Please refresh the page.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, []);
+
+  // ── Optimistic helpers ───────────────────────────────────────────────────────
+  const handleCreated = useCallback((p: Project) => {
+    setProjects((prev) => [p, ...prev]);
+  }, []);
+
+  const handleUpdated = useCallback((p: Project) => {
+    setProjects((prev) => prev.map((x) => (x._id === p._id ? p : x)));
+  }, []);
+
+  const handleDeleted = useCallback((id: string) => {
+    setProjects((prev) => prev.filter((x) => x._id !== id));
+  }, []);
+
+  // ── Derived values ───────────────────────────────────────────────────────────
   const hour = new Date().getHours();
-  const greeting =
-    hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
-  const stats: StatCardProps[] = [
-    {
-      label: 'Total Projects',
-      value: '0',
-      change: 'No data yet',
-      positive: true,
-      accent: '#6366f1',
-      icon: (
-        <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-          <path d="M7 3a1 1 0 000 2h6a1 1 0 100-2H7zM4 7a1 1 0 011-1h10a1 1 0 110 2H5a1 1 0 01-1-1zM2 11a2 2 0 012-2h12a2 2 0 012 2v4a2 2 0 01-2 2H4a2 2 0 01-2-2v-4z" />
-        </svg>
-      ),
-    },
-    {
-      label: 'API Requests',
-      value: '0',
-      change: 'No data yet',
-      positive: true,
-      accent: '#a855f7',
-      icon: (
-        <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-          <path fillRule="evenodd" d="M12.316 3.051a1 1 0 01.633 1.265l-4 12a1 1 0 11-1.898-.632l4-12a1 1 0 011.265-.633zM5.707 6.293a1 1 0 010 1.414L3.414 10l2.293 2.293a1 1 0 11-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0zm8.586 0a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 11-1.414-1.414L16.586 10l-2.293-2.293a1 1 0 010-1.414z" />
-        </svg>
-      ),
-    },
-    {
-      label: 'Storage Used',
-      value: '0 MB',
-      change: '0% of quota',
-      positive: true,
-      accent: '#ec4899',
-      icon: (
-        <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-          <path d="M5.5 16a3.5 3.5 0 01-.369-6.98 4 4 0 117.753-1.977A4.5 4.5 0 1113.5 16h-8z" />
-        </svg>
-      ),
-    },
-    {
-      label: 'Team Members',
-      value: '1',
-      accent: '#10b981',
-      icon: (
-        <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-          <path d="M13 6a3 3 0 11-6 0 3 3 0 016 0zM18 8a2 2 0 11-4 0 2 2 0 014 0zM14 15a4 4 0 00-8 0v3h8v-3zM6 8a2 2 0 11-4 0 2 2 0 014 0zM16 18v-3a5.972 5.972 0 00-.75-2.906A3.005 3.005 0 0119 15v3h-3zM4.75 12.094A5.973 5.973 0 004 15v3H1v-3a3 3 0 013.75-2.906z" />
-        </svg>
-      ),
-    },
-  ];
+  const filteredProjects =
+    filter === 'all' ? projects : projects.filter((p) => p.status === filter);
 
-  const actions: ActionCardProps[] = [
-    {
-      title: 'Create a Project',
-      description: 'Set up your first Anti-Gravity project with full API access and dashboard metrics.',
-      cta: 'New project',
-      accent: '#6366f1',
-      icon: (
-        <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-          <path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" />
-        </svg>
-      ),
-    },
-    {
-      title: 'Invite Team',
-      description: 'Collaborate by inviting teammates. Manage roles and permissions per project.',
-      cta: 'Send invites',
-      accent: '#a855f7',
-      icon: (
-        <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-          <path d="M8 9a3 3 0 100-6 3 3 0 000 6zM8 11a6 6 0 016 6H2a6 6 0 016-6zM16 7a1 1 0 10-2 0v1h-1a1 1 0 100 2h1v1a1 1 0 102 0v-1h1a1 1 0 100-2h-1V7z" />
-        </svg>
-      ),
-    },
-    {
-      title: 'Connect API',
-      description: 'Generate API keys and integrate Anti-Gravity into your existing workflow.',
-      cta: 'View API docs',
-      accent: '#10b981',
-      icon: (
-        <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-          <path fillRule="evenodd" d="M12.316 3.051a1 1 0 01.633 1.265l-4 12a1 1 0 11-1.898-.632l4-12a1 1 0 011.265-.633zM5.707 6.293a1 1 0 010 1.414L3.414 10l2.293 2.293a1 1 0 11-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0zm8.586 0a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 11-1.414-1.414L16.586 10l-2.293-2.293a1 1 0 010-1.414z" />
-        </svg>
-      ),
-    },
-  ];
+  const countBy = (s: ProjectStatus) => projects.filter((p) => p.status === s).length;
 
-  const recentActivity = [
-    { time: 'just now', label: 'Account created', sub: `Welcome, ${user?.name ?? 'there'}! Your workspace is ready.` },
-    { time: '—', label: 'No other activity', sub: 'Actions you take will appear here.' },
-  ];
+  // ─────────────────────────────────────────────────────────────────────────────
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+    <>
+      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
 
-      {/* ── Welcome header ────────────────────────────────────────────────── */}
-      <header className="mb-8">
-        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+        {/* ── Welcome ───────────────────────────────────────────────────────── */}
+        <header className="mb-8 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="text-2xl font-bold text-white">
               {greeting},{' '}
@@ -249,110 +764,123 @@ export default function DashboardPage() {
               👋
             </h1>
             <p className="mt-1 text-sm text-white/35">
-              Here&apos;s what&apos;s happening in your workspace today.
+              You have{' '}
+              <span className="font-semibold text-white/60">{projects.length}</span>{' '}
+              project{projects.length !== 1 ? 's' : ''} in your workspace.
             </p>
           </div>
 
-          {/* Account status badge */}
-          <div
-            className="mt-3 flex items-center gap-2 self-start rounded-full px-3 py-1.5 sm:mt-0"
-            style={{ background: 'rgba(99,102,241,0.1)', border: '1px solid rgba(99,102,241,0.2)' }}
+          {/* New project CTA */}
+          <button
+            type="button"
+            id="new-project-btn"
+            onClick={() => setCreateOpen(true)}
+            className="mt-4 flex items-center gap-2 self-start rounded-xl px-5 py-2.5 text-sm font-semibold text-white transition-all hover:opacity-90 active:scale-95 sm:mt-0"
+            style={{ background: 'linear-gradient(135deg, #6366f1, #a855f7)' }}
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-indigo-400 animate-pulse" aria-hidden="true" />
-            <span className="text-xs font-medium text-indigo-400">
-              {user?.role === 'admin' ? 'Administrator' : 'Free plan'}
-            </span>
-          </div>
-        </div>
-      </header>
+            <svg className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" />
+            </svg>
+            New Project
+          </button>
+        </header>
 
-      {/* ── Stats grid ───────────────────────────────────────────────────── */}
-      <section aria-label="Overview statistics">
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          {stats.map((stat) => (
-            <StatCard key={stat.label} {...stat} />
-          ))}
-        </div>
-      </section>
-
-      {/* ── Main content grid ─────────────────────────────────────────────── */}
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
-
-        {/* Activity feed — takes 1 col on lg */}
-        <section
-          aria-label="Recent activity"
-          className="rounded-2xl p-5 lg:col-span-1"
-          style={{
-            background: 'rgba(255,255,255,0.025)',
-            border: '1px solid rgba(255,255,255,0.07)',
-          }}
-        >
-          <h2 className="mb-1 text-sm font-semibold text-white/70">Recent Activity</h2>
-          <p className="mb-4 text-xs text-white/25">Your latest workspace events</p>
-          <div className="divide-y divide-white/[0.05]">
-            {recentActivity.map((item) => (
-              <ActivityRow key={item.label} {...item} />
-            ))}
-          </div>
+        {/* ── Stats bar ─────────────────────────────────────────────────────── */}
+        <section aria-label="Project statistics" className="mb-8 flex gap-3">
+          <MiniStat label="Total"     value={projects.length} color="#ffffff80" />
+          <MiniStat label="Active"    value={countBy('active')}    color="#10b981" />
+          <MiniStat label="Completed" value={countBy('completed')} color="#6366f1" />
+          <MiniStat label="Archived"  value={countBy('archived')}  color="#6b7280" />
         </section>
 
-        {/* Quick-start guide — takes 2 cols on lg */}
-        <section aria-label="Quick start actions" className="lg:col-span-2">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-white/70">Quick Start</h2>
-              <p className="text-xs text-white/25">Get the most out of Anti-Gravity</p>
+        {/* ── Filter tabs ───────────────────────────────────────────────────── */}
+        <nav
+          aria-label="Filter projects by status"
+          className="mb-6 flex gap-1 rounded-xl p-1"
+          style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)', width: 'fit-content' }}
+        >
+          {FILTER_TABS.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilter(key)}
+              aria-pressed={filter === key}
+              className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-all duration-200 ${
+                filter === key
+                  ? 'text-white shadow-sm'
+                  : 'text-white/30 hover:text-white/60'
+              }`}
+              style={
+                filter === key
+                  ? { background: 'linear-gradient(135deg, #6366f1, #a855f7)' }
+                  : {}
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        {/* ── Projects grid ─────────────────────────────────────────────────── */}
+        <section aria-label="Projects">
+          {fetchError && (
+            <div className="rounded-2xl bg-red-500/10 px-5 py-4 text-sm text-red-400" role="alert">
+              {fetchError}
             </div>
-            {/* Progress indicator */}
-            <div className="flex items-center gap-2">
-              <div className="h-1.5 w-20 overflow-hidden rounded-full bg-white/[0.06]">
+          )}
+
+          {loading ? (
+            /* Skeleton loader */
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {[...Array(3)].map((_, i) => (
                 <div
-                  className="h-full rounded-full"
-                  style={{ width: '33%', background: 'linear-gradient(90deg, #6366f1, #a855f7)' }}
-                  role="progressbar"
-                  aria-valuenow={33}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-label="Setup progress 33%"
+                  key={i}
+                  className="h-44 animate-pulse rounded-2xl"
+                  style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)' }}
+                  aria-hidden="true"
                 />
-              </div>
-              <span className="text-xs text-white/25">1 / 3</span>
+              ))}
             </div>
-          </div>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            {actions.map((action) => (
-              <ActionCard key={action.title} {...action} />
-            ))}
-          </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredProjects.length === 0 ? (
+                <EmptyState
+                  filtered={filter !== 'all'}
+                  onNew={() => setCreateOpen(true)}
+                />
+              ) : (
+                filteredProjects.map((p) => (
+                  <ProjectCard
+                    key={p._id}
+                    project={p}
+                    onEdit={setEditProject}
+                    onDelete={setDeleteProject}
+                  />
+                ))
+              )}
+            </div>
+          )}
         </section>
       </div>
 
-      {/* ── Account info card ─────────────────────────────────────────────── */}
-      <section
-        aria-label="Account information"
-        className="mt-6 rounded-2xl p-5"
-        style={{
-          background: 'rgba(255,255,255,0.02)',
-          border: '1px solid rgba(255,255,255,0.06)',
-        }}
-      >
-        <h2 className="mb-4 text-sm font-semibold text-white/50">Account Details</h2>
-        <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-3">
-          {[
-            { label: 'Full name', value: user?.name ?? '—' },
-            { label: 'Email address', value: user?.email ?? '—' },
-            { label: 'Account role', value: user?.role ?? '—' },
-            { label: 'Email verified', value: user?.isEmailVerified ? 'Yes' : 'Pending verification' },
-            { label: 'Member since', value: user?.createdAt ? new Date(user.createdAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '—' },
-            { label: 'User ID', value: user?.id ? `${user.id.slice(0, 8)}…` : '—' },
-          ].map(({ label, value }) => (
-            <div key={label}>
-              <dt className="text-[11px] font-medium uppercase tracking-wider text-white/25">{label}</dt>
-              <dd className="mt-0.5 text-sm font-medium text-white/60 truncate">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
-    </div>
+      {/* ── Modals (portalled outside the main grid) ──────────────────────── */}
+      <CreateProjectModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        onCreated={handleCreated}
+      />
+      <EditProjectModal
+        open={editProject !== null}
+        project={editProject}
+        onClose={() => setEditProject(null)}
+        onUpdated={handleUpdated}
+      />
+      <DeleteConfirmModal
+        open={deleteProject_ !== null}
+        project={deleteProject_}
+        onClose={() => setDeleteProject(null)}
+        onDeleted={handleDeleted}
+      />
+    </>
   );
 }
