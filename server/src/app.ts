@@ -17,13 +17,29 @@ const createApp = (): Application => {
 
   // ── Global Middleware ─────────────────────────────────────────────────────
 
-  // CORS — allow requests from the Next.js dev server.
-  // In production, set ALLOWED_ORIGIN to the deployed client URL.
+  // CORS — builds an allowlist from CLIENT_URL env var (production) and
+  // always includes localhost:3000 so local development works without .env changes.
+  //
+  // CLIENT_URL can be a comma-separated list, e.g.:
+  //   CLIENT_URL=https://my-app.vercel.app,https://my-app-preview.vercel.app
+  const allowedOrigins: string[] = [
+    'http://localhost:3000', // always allow local dev
+    ...(process.env.CLIENT_URL
+      ? process.env.CLIENT_URL.split(',').map((o) => o.trim()).filter(Boolean)
+      : []),
+  ];
+
   app.use(
     cors({
-      origin: process.env.ALLOWED_ORIGIN || 'http://localhost:3000',
-      // Required for HTTP-only cookies to be sent cross-origin in development.
-      credentials: true,
+      origin: (requestOrigin, callback) => {
+        // Allow server-to-server / curl requests (no Origin header)
+        if (!requestOrigin) return callback(null, true);
+        if (allowedOrigins.includes(requestOrigin)) {
+          return callback(null, true);
+        }
+        callback(new Error(`CORS: Origin "${requestOrigin}" is not allowed.`));
+      },
+      credentials: true, // Required for HTTP-only refresh token cookies
     })
   );
 
