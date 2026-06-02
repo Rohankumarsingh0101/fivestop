@@ -12,17 +12,22 @@
  *  - Entities bounce off canvas walls with energy loss (restitution)
  *  - Each entity carries colour + radius for the canvas renderer
  *
+ * Module 10 additions:
+ *  - EntitySnapshot   : serialisable subset of Entity (what we store in DB)
+ *  - snapshotEntity() : Entity → EntitySnapshot (for getCurrentState())
+ *  - restoreEntity()  : EntitySnapshot → Entity (for loading saved state)
+ *
  * The renderer (SimulationCanvas) owns the RAF loop; this module only
  * performs the math for a single time step.
  */
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
-export const GRAVITY_STRENGTH  = 420;  // px / s²  (downward)
-export const ANTI_GRAVITY_STR  = 340;  // px / s²  (upward)
-export const DRAG_COEFFICIENT  = 0.985; // velocity multiplier per frame (~1.5% drag)
-export const RESTITUTION       = 0.72; // energy kept on wall bounce (0–1)
-export const MAX_SPEED         = 800;  // px / s  — clamp to prevent tunnelling
+export const GRAVITY_STRENGTH = 420;   // px / s²  (downward)
+export const ANTI_GRAVITY_STR = 340;   // px / s²  (upward)
+export const DRAG_COEFFICIENT = 0.985; // velocity multiplier per frame (~1.5% drag)
+export const RESTITUTION      = 0.72;  // energy kept on wall bounce (0–1)
+export const MAX_SPEED        = 800;   // px / s  — clamp to prevent tunnelling
 
 // ─── Entity Interface ──────────────────────────────────────────────────────────
 
@@ -43,9 +48,29 @@ export interface Entity {
   radius: number;  // collision / render radius in pixels
 
   // ── Render properties ──────────────────────────────────────────────────────
-  color:   string;  // CSS colour string for canvas fillStyle
-  glowColor: string; // CSS colour for the outer glow ring
+  color:     string;  // CSS colour string for canvas fillStyle
+  glowColor: string;  // CSS colour for the outer glow ring
   trail: Array<{ x: number; y: number }>; // last N positions for trail effect
+}
+
+// ─── Serialisable Snapshot (Module 10) ────────────────────────────────────────
+
+/**
+ * A lightweight, JSON-safe subset of Entity that is safe to store in MongoDB.
+ *
+ * Excluded from snapshots (derived on load):
+ *  - id        : regenerated with a fresh counter to avoid collisions
+ *  - glowColor : derived from color in restoreEntity()
+ *  - trail     : always starts empty on load
+ */
+export interface EntitySnapshot {
+  x:      number;
+  y:      number;
+  vx:     number;
+  vy:     number;
+  radius: number;
+  mass:   number;
+  color:  string;
 }
 
 // ─── Factory ───────────────────────────────────────────────────────────────────
@@ -60,6 +85,12 @@ const PALETTE: Array<[string, string]> = [
 ];
 
 let _idCounter = 0;
+
+/** Derives a glow colour from a hex entity colour by appending an alpha byte. */
+function deriveGlowColor(color: string): string {
+  // Palette colors are 7-char hex. Append '50' for ~31% opacity glow.
+  return color.length === 7 ? `${color}50` : `${color.slice(0, 7)}50`;
+}
 
 /**
  * Spawns a single entity at a random horizontal position in the upper third
@@ -83,6 +114,45 @@ export function spawnEntity(canvasW: number, canvasH: number): Entity {
     color,
     glowColor,
     trail: [],
+  };
+}
+
+// ─── Snapshot ↔ Entity  (Module 10) ───────────────────────────────────────────
+
+/**
+ * Extracts a serialisable snapshot from a live Entity.
+ * Call this for every entity when building the getCurrentState() payload.
+ */
+export function snapshotEntity(e: Entity): EntitySnapshot {
+  return {
+    x:      e.x,
+    y:      e.y,
+    vx:     e.vx,
+    vy:     e.vy,
+    radius: e.radius,
+    mass:   e.mass,
+    color:  e.color,
+  };
+}
+
+/**
+ * Reconstructs a live Entity from a stored EntitySnapshot.
+ * Assigns a fresh unique id and derives glowColor + empty trail.
+ *
+ * @param snap - The EntitySnapshot loaded from MongoDB.
+ */
+export function restoreEntity(snap: EntitySnapshot): Entity {
+  return {
+    id:        `entity-${++_idCounter}`,
+    x:         snap.x,
+    y:         snap.y,
+    vx:        snap.vx,
+    vy:        snap.vy,
+    radius:    snap.radius,
+    mass:      snap.mass,
+    color:     snap.color,
+    glowColor: deriveGlowColor(snap.color),
+    trail:     [],
   };
 }
 
@@ -162,7 +232,7 @@ export function updatePhysics(
 
 /**
  * Creates an initial population of entities for a fresh workspace.
- * Call this once when the canvas initialises.
+ * Call this once when the canvas initialises with no saved state.
  */
 export function createInitialEntities(
   canvasW: number,
@@ -170,4 +240,12 @@ export function createInitialEntities(
   count = 5,
 ): Entity[] {
   return Array.from({ length: count }, () => spawnEntity(canvasW, canvasH));
+}
+
+/**
+ * Restores entities from a saved EntitySnapshot array.
+ * Call this when the workspace page loads a project with existing simulationState.
+ */
+export function restoreEntities(snapshots: EntitySnapshot[]): Entity[] {
+  return snapshots.map(restoreEntity);
 }

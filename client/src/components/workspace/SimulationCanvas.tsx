@@ -8,8 +8,9 @@
  *  - Owns the <canvas> element and its 2D rendering context.
  *  - Runs the requestAnimationFrame render loop.
  *  - Reads entity state from physicsEngine and draws each frame.
- *  - Exposes a ref-based imperative handle so ControlPanel can trigger
- *    entity spawns without prop-drilling through page state.
+ *  - Exposes an imperative handle (SimulationHandle) so the workspace page
+ *    can trigger spawns, clear entities, and extract the current state for
+ *    persistence without prop-drilling.
  *
  * Rendering pipeline (each frame):
  *  1. Calculate delta time.
@@ -19,6 +20,10 @@
  *  5. Draw entity glows (radial gradient circles).
  *  6. Draw entity bodies (solid filled circles).
  *  7. Draw HUD overlay (entity count, gravity mode label).
+ *
+ * Module 10 additions:
+ *  - Accepts `initialState?: SimulationState` prop to restore saved canvas.
+ *  - `getCurrentState()` on the handle: snapshots all live entities + mode.
  *
  * The canvas auto-resizes to its parent container via ResizeObserver.
  */
@@ -32,10 +37,14 @@ import {
 } from 'react';
 import {
   type Entity,
+  type EntitySnapshot,
   createInitialEntities,
   spawnEntity,
+  snapshotEntity,
+  restoreEntities,
   updatePhysics,
 } from '@/lib/physicsEngine';
+import type { SimulationState } from '@/types/project.types';
 
 // ─── Public API (imperative handle) ────────────────────────────────────────────
 
@@ -46,6 +55,11 @@ export interface SimulationHandle {
   clearAll: () => void;
   /** Returns the current entity count. */
   entityCount: () => number;
+  /**
+   * Returns a serialisable snapshot of the current simulation state.
+   * Used by the workspace page to build the Save Snapshot payload.
+   */
+  getCurrentState: () => { gravityMode: boolean; entities: EntitySnapshot[] };
 }
 
 // ─── Props ─────────────────────────────────────────────────────────────────────
@@ -53,15 +67,21 @@ export interface SimulationHandle {
 interface Props {
   /** When true the gravity direction is reversed (upward). */
   antiGravity: boolean;
+  /**
+   * Optional saved state loaded from MongoDB.
+   * If provided the canvas hydrates from this data instead of spawning
+   * random entities. Pass `null` or `undefined` for a fresh workspace.
+   */
+  initialState?: SimulationState | null;
 }
 
 // ─── Component ─────────────────────────────────────────────────────────────────
 
 const SimulationCanvas = forwardRef<SimulationHandle, Props>(
-  function SimulationCanvas({ antiGravity }, ref) {
-    const canvasRef  = useRef<HTMLCanvasElement>(null);
+  function SimulationCanvas({ antiGravity, initialState }, ref) {
+    const canvasRef   = useRef<HTMLCanvasElement>(null);
     const entitiesRef = useRef<Entity[]>([]);
-    const rafRef     = useRef<number>(0);
+    const rafRef      = useRef<number>(0);
     const lastTimeRef = useRef<number>(0);
     // Keep a mutable ref so the RAF closure always reads the latest value
     const antiGravRef = useRef(antiGravity);
@@ -83,6 +103,12 @@ const SimulationCanvas = forwardRef<SimulationHandle, Props>(
       },
       entityCount() {
         return entitiesRef.current.length;
+      },
+      getCurrentState() {
+        return {
+          gravityMode: antiGravRef.current,
+          entities:    entitiesRef.current.map(snapshotEntity),
+        };
       },
     }));
 
@@ -139,13 +165,13 @@ const SimulationCanvas = forwardRef<SimulationHandle, Props>(
     const drawHUD = useCallback(
       (ctx: CanvasRenderingContext2D, w: number, h: number, ag: boolean, count: number) => {
         // Anti-gravity mode indicator — top centre
-        const label = ag ? '⬆ ANTI-GRAVITY' : '⬇ NORMAL GRAVITY';
+        const label      = ag ? '⬆ ANTI-GRAVITY' : '⬇ NORMAL GRAVITY';
         const labelColor = ag ? '#c084fc' : '#818cf8';
 
         ctx.save();
-        ctx.font = 'bold 11px "Inter", system-ui, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
+        ctx.font          = 'bold 11px "Inter", system-ui, sans-serif';
+        ctx.textAlign     = 'center';
+        ctx.textBaseline  = 'middle';
 
         // Pill background
         const tw = ctx.measureText(label).width + 24;
@@ -161,9 +187,9 @@ const SimulationCanvas = forwardRef<SimulationHandle, Props>(
         ctx.fillText(label, w / 2, ty + th / 2);
 
         // Entity count — top-left corner
-        ctx.textAlign = 'left';
-        ctx.fillStyle = 'rgba(255,255,255,0.2)';
-        ctx.font = '10px "Inter", system-ui, sans-serif';
+        ctx.textAlign  = 'left';
+        ctx.fillStyle  = 'rgba(255,255,255,0.2)';
+        ctx.font       = '10px "Inter", system-ui, sans-serif';
         ctx.fillText(`${count} object${count !== 1 ? 's' : ''}`, 12, 22);
 
         ctx.restore();
@@ -209,7 +235,7 @@ const SimulationCanvas = forwardRef<SimulationHandle, Props>(
       [drawTrail, drawGlow, drawEntity, drawHUD]
     );
 
-    // ── Resize observer ────────────────────────────────────────────────────────
+    // ── Resize observer + init ─────────────────────────────────────────────────
 
     useEffect(() => {
       const canvas    = canvasRef.current;
@@ -230,17 +256,26 @@ const SimulationCanvas = forwardRef<SimulationHandle, Props>(
       canvas.width  = container.clientWidth;
       canvas.height = container.clientHeight;
 
-      // Seed initial entities once we know the canvas size
-      entitiesRef.current = createInitialEntities(canvas.width, canvas.height, 5);
+      // ── Seed or restore entities ─────────────────────────────────────────────
+      if (initialState && initialState.entities.length > 0) {
+        // Hydrate from saved MongoDB state
+        entitiesRef.current = restoreEntities(initialState.entities);
+      } else {
+        // Fresh workspace — spawn 5 random entities
+        entitiesRef.current = createInitialEntities(canvas.width, canvas.height, 5);
+      }
 
       // Start render loop
-      lastTimeRef.current  = 0;
+      lastTimeRef.current = 0;
       rafRef.current = requestAnimationFrame(renderLoop);
 
       return () => {
         observer.disconnect();
         cancelAnimationFrame(rafRef.current);
       };
+      // NOTE: initialState is intentionally excluded from the deps array.
+      // It should only be read once on mount — not re-applied on every update.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [renderLoop]);
 
     // ─────────────────────────────────────────────────────────────────────────

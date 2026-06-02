@@ -42,11 +42,13 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
 // ─── Props ─────────────────────────────────────────────────────────────────────
 
 export interface ControlPanelProps {
-  antiGravity:    boolean;
-  entityCount:    number;
+  antiGravity:     boolean;
+  entityCount:     number;
+  isSaving:        boolean;
   onToggleGravity: () => void;
-  onSpawn:        () => void;
-  onClearAll:     () => void;
+  onSpawn:         () => void;
+  onClearAll:      () => void;
+  onSave:          () => void;
 }
 
 // ─── Component ─────────────────────────────────────────────────────────────────
@@ -54,9 +56,11 @@ export interface ControlPanelProps {
 export default function ControlPanel({
   antiGravity,
   entityCount,
+  isSaving,
   onToggleGravity,
   onSpawn,
   onClearAll,
+  onSave,
 }: ControlPanelProps) {
   const handleSpawn = useCallback(() => {
     if (entityCount < 60) onSpawn();
@@ -165,6 +169,40 @@ export default function ControlPanel({
         <SectionHeader>Objects</SectionHeader>
 
         <div className="flex flex-col gap-2">
+          {/* Save Snapshot — primary persistence action */}
+          <button
+            type="button"
+            id="save-snapshot-btn"
+            onClick={onSave}
+            disabled={isSaving || entityCount === 0}
+            aria-label="Save simulation snapshot to database"
+            aria-busy={isSaving}
+            className="flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold text-white transition-all hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+            style={{
+              background: isSaving
+                ? 'rgba(16,185,129,0.3)'
+                : 'linear-gradient(135deg, #10b981, #059669)',
+              boxShadow: isSaving ? 'none' : '0 0 20px rgba(16,185,129,0.25)',
+            }}
+          >
+            {isSaving ? (
+              <>
+                <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                </svg>
+                Saving…
+              </>
+            ) : (
+              <>
+                <svg className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                  <path d="M7.707 10.293a1 1 0 10-1.414 1.414l3 3a1 1 0 001.414 0l3-3a1 1 0 00-1.414-1.414L11 11.586V6h5a2 2 0 012 2v7a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2h5v5.586l-1.293-1.293zM9 4a1 1 0 012 0v2H9V4z" />
+                </svg>
+                Save Snapshot
+              </>
+            )}
+          </button>
+
           {/* Spawn */}
           <button
             type="button"
