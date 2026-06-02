@@ -17,6 +17,7 @@
  */
 
 import { useState, useEffect, useCallback, Fragment } from 'react';
+import Link from 'next/link';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -152,11 +153,22 @@ function ProjectCard({ project, onEdit, onDelete }: ProjectCardProps) {
       )}
 
       {/* Footer */}
-      <div className="flex items-center justify-between">
+      <div className="mt-auto flex items-center justify-between pt-3">
         <time className="text-[11px] text-white/25" dateTime={project.createdAt}>
           {createdDate}
         </time>
         <div className="flex items-center gap-1">
+          {/* Open workspace */}
+          <Link
+            href={`/projects/${project._id}`}
+            aria-label={`Open workspace for: ${project.title}`}
+            className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium text-indigo-400 transition-all hover:bg-indigo-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          >
+            <svg className="h-3 w-3" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fillRule="evenodd" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+            </svg>
+            Open
+          </Link>
           {/* Edit */}
           <button
             type="button"
